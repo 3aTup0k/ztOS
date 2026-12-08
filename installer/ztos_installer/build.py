@@ -437,6 +437,10 @@ if [ "$OUTPUT" = tar ]; then
 			fi
 		done
 		rm -f "$R/etc/ztos/user.conf"
+		# The base tarball has default passwords. The device installer
+		# creates its own user; keep the base accounts locked in the GSI.
+		ch passwd -l root >/dev/null
+		if ch id alarm >/dev/null 2>&1; then ch passwd -l alarm >/dev/null; fi
 		step "packing the GSI"
 	else
 		step "packing the system (a tarball of its root)"
@@ -447,7 +451,14 @@ if [ "$OUTPUT" = tar ]; then
 	umount -l "$R" 2>/dev/null || true
 	check_root_owned
 	rm -f "$GSITAR"
-	bsdtar --zstd -cpf "$GSITAR" -C "$R" .
+	# A pax archive cannot contain gpg-agent's runtime sockets. The GSI
+	# also must not distribute the builder's private keys; ztConflo
+	# initializes a fresh pacman keyring when it configures each device.
+	set -- --exclude './etc/pacman.d/gnupg/S.gpg-agent*'
+	if [ "$TARGET" = gsi ]; then
+		set -- "$@" --exclude './etc/pacman.d/gnupg' --exclude './etc/ssh/ssh_host_*'
+	fi
+	bsdtar --zstd -cpf "$GSITAR" "$@" -C "$R" .
 	echo STAGE-OK
 	exit 0
 fi
