@@ -1,0 +1,85 @@
+name: Build ztOS GSI
+
+# Builds the generic system image (no kernel, no device layer) that ztConflo
+# takes with --gsi. The release workflow builds phones from this same tree;
+# this one only produces the GSI tarball, for a port that brings its own
+# prebuilt kernel.
+#
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gsi:
+    name: Build ztOS GSI (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout ztOS
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: false  # no device kernel trees
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl dosfstools e2fsprogs fdisk gpg gpgv \
+            libarchive-tools libgles-dev mtools pkg-config python3 \
+            qt6-base-dev-tools uidmap util-linux xz-utils zstd
+          df -h .
+
+      - name: Fetch and verify Arch Linux ARM
+        env:
+          GNUPGHOME: ${{ runner.temp }}/ztos-alarm-gnupg
+        run: |
+          install -d -m 700 "$GNUPGHOME"
+          mkdir -p build
+          # Arch Linux ARM Build System (archlinuxarm.org/about/package-signing).
+          signer=68B3537F39A313B3E574D06777193F152BDBE6A6
+          mirror=https://mirrors.dotsrc.org/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz
+          curl -fSL --proto '=https' --retry 3 --max-time 60 \
+            -o "$GNUPGHOME/signer.asc" "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$signer"
+          gpg --batch --import "$GNUPGHOME/signer.asc"
+          gpg --batch --export "$signer" > "$GNUPGHOME/alarm.gpg"
+          test -s "$GNUPGHOME/alarm.gpg"
+          curl -fSL --proto '=https' --retry 3 --max-time 60 -o build/alarm.tar.gz.sig "$mirror.sig"
+          curl -fSL --proto '=https' --retry 3 --max-time 900 -o build/alarm.tar.gz.part "$mirror"
+          gpgv --keyring "$GNUPGHOME/alarm.gpg" build/alarm.tar.gz.sig build/alarm.tar.gz.part
+          mv build/alarm.tar.gz.part build/alarm.tar.gz
+
+      - name: Build the GSI
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo mount --make-rprivate /
+          sudo python3 installer/ztos build --target gsi --arch aarch64
+
+      - name: Verify the output
+        run: |
+          cd build/ztos/gsi
+          sha256sum --check -- ztos-gsi-*-aarch64.tar.zst.sha256
+
+      - name: Upload the GSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: ztos-gsi-aarch64
+          # the .sha256 sidecar is what ztConflo verifies against
+          path: |
+            build/ztos/gsi/ztos-gsi-*-aarch64.tar.zst
+            build/ztos/gsi/ztos-gsi-*-aarch64.tar.zst.sha256
+          if-no-files-found: error
+          compression-level: 0      # already zstd-compressed
+          retention-days: 14
+
+      - name: Upload the installer log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ztos-gsi-build-log
+          path: build/ztos/gsi/build.log
+          if-no-files-found: ignore
+          retention-days: 7
